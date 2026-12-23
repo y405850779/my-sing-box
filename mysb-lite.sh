@@ -645,7 +645,7 @@ def parse_reserved(val):
             pass
     return res if len(res) == 3 else [0, 0, 0]
 
-node_prefix   = cfg.get("NODE_PREFIX") or "OptLine"
+node_prefix   = (cfg.get("NODE_PREFIX") or "OptLine").replace(",", "-").replace("=", "-")
 server_ip     = cfg.get("SERVER_IP") or "127.0.0.1"
 server_ipv6   = cfg.get("SERVER_IPV6") or ""
 en_v6_nodes   = as_bool("ENABLE_V6_NODES")

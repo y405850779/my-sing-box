@@ -817,7 +817,7 @@ def parse_reserved(val):
 def hop_to_dash(rng):
     return rng.replace(":", "-") if rng and ":" in rng else ""
 
-node_prefix   = cfg.get("NODE_PREFIX") or "MySB"
+node_prefix   = (cfg.get("NODE_PREFIX") or "MySB").replace(",", "-").replace("=", "-")
 server_ip     = cfg.get("SERVER_IP") or "127.0.0.1"
 server_ipv6   = cfg.get("SERVER_IPV6") or ""
 en_v6_nodes   = as_bool("ENABLE_V6_NODES")
@@ -1666,19 +1666,22 @@ apply_ip_tables() {
     [[ "${ENABLE_TUIC:-0}" == "1" ]]   && "$bin" -A MYSB_IN -p udp --dport "$PORT_TUIC" -j ACCEPT
     [[ "${SUB_ENABLE:-0}" == "1" ]]    && "$bin" -A MYSB_IN -p tcp --dport "$SUB_PORT" -j ACCEPT
 
-    # 3. UDP 多端口跳跃 DNAT（条件具备时生效）
+    # 3. UDP 多端口跳跃 DNAT（条件具备时生效，REDIRECT 不可用时回退 DNAT）
     if [[ "${ENABLE_PORT_HOP:-0}" == "1" ]] && "$bin" -t nat -L PREROUTING -n >/dev/null 2>&1; then
         "$bin" -t nat -N MYSB_DNAT 2>/dev/null || true
         if [[ "${ENABLE_HY2:-0}" == "1" && -n "${HY2_HOP_RANGE:-}" ]]; then
-            "$bin" -t nat -A MYSB_DNAT -p udp --dport "$HY2_HOP_RANGE" -j REDIRECT --to-ports "$PORT_HY2"
+            "$bin" -t nat -A MYSB_DNAT -p udp --dport "$HY2_HOP_RANGE" -j REDIRECT --to-ports "$PORT_HY2" 2>/dev/null \
+                || "$bin" -t nat -A MYSB_DNAT -p udp --dport "$HY2_HOP_RANGE" -j DNAT --to-destination ":${PORT_HY2}" 2>/dev/null || true
             "$bin" -A MYSB_IN -p udp --dport "$HY2_HOP_RANGE" -j ACCEPT
         fi
         if [[ "${ENABLE_HY2:-0}" == "1" && "${ENABLE_HY2_OBFS:-0}" == "1" && -n "${HY2_OBFS_HOP_RANGE:-}" ]]; then
-            "$bin" -t nat -A MYSB_DNAT -p udp --dport "$HY2_OBFS_HOP_RANGE" -j REDIRECT --to-ports "$PORT_HY2_OBFS"
+            "$bin" -t nat -A MYSB_DNAT -p udp --dport "$HY2_OBFS_HOP_RANGE" -j REDIRECT --to-ports "$PORT_HY2_OBFS" 2>/dev/null \
+                || "$bin" -t nat -A MYSB_DNAT -p udp --dport "$HY2_OBFS_HOP_RANGE" -j DNAT --to-destination ":${PORT_HY2_OBFS}" 2>/dev/null || true
             "$bin" -A MYSB_IN -p udp --dport "$HY2_OBFS_HOP_RANGE" -j ACCEPT
         fi
         if [[ "${ENABLE_TUIC:-0}" == "1" && -n "${TUIC_HOP_RANGE:-}" ]]; then
-            "$bin" -t nat -A MYSB_DNAT -p udp --dport "$TUIC_HOP_RANGE" -j REDIRECT --to-ports "$PORT_TUIC"
+            "$bin" -t nat -A MYSB_DNAT -p udp --dport "$TUIC_HOP_RANGE" -j REDIRECT --to-ports "$PORT_TUIC" 2>/dev/null \
+                || "$bin" -t nat -A MYSB_DNAT -p udp --dport "$TUIC_HOP_RANGE" -j DNAT --to-destination ":${PORT_TUIC}" 2>/dev/null || true
             "$bin" -A MYSB_IN -p udp --dport "$TUIC_HOP_RANGE" -j ACCEPT
         fi
         "$bin" -t nat -I PREROUTING 1 -j MYSB_DNAT
@@ -1768,7 +1771,7 @@ EOF
 
 write_argo_runner() {
     cat > "$ARGO_ENV_FILE" <<EOF
-ARGO_TOKEN=${ARGO_TOKEN}
+TUNNEL_TOKEN=${ARGO_TOKEN}
 EOF
     chmod 600 "$ARGO_ENV_FILE"
 
@@ -1776,7 +1779,11 @@ EOF
 #!/usr/bin/env bash
 set -uo pipefail
 source "${SETTINGS_FILE}"
-[[ -f "${ARGO_ENV_FILE}" ]] && source "${ARGO_ENV_FILE}"
+if [[ -f "${ARGO_ENV_FILE}" ]]; then
+    set -a
+    source "${ARGO_ENV_FILE}"
+    set +a
+fi
 
 if [[ "\${ARGO_MODE:-off}" == "temp" ]]; then
     : > "${WORK_DIR}/argo.log"
@@ -1786,7 +1793,7 @@ if [[ "\${ARGO_MODE:-off}" == "temp" ]]; then
             if [[ -f "${WORK_DIR}/argo.log" ]]; then
                 dom="\$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "${WORK_DIR}/argo.log" | tail -n 1 | sed 's|https://||' || true)"
                 if [[ -n "\$dom" ]]; then
-                    if [[ "\$dom" != "\${ARGO_DOMAIN:-}" ]]; then
+                    if [[ "\$dom" != "\${ARGO_DOMAIN:-}" && -x "${SELF_BIN}" ]]; then
                         "${SELF_BIN}" --sync-argo-domain "\$dom" >/dev/null 2>&1 || true
                     fi
                     break
@@ -1797,7 +1804,8 @@ if [[ "\${ARGO_MODE:-off}" == "temp" ]]; then
     ) &
     exec "${CF_BIN}" tunnel --no-autoupdate --edge-ip-version auto --protocol http2 --url "http://127.0.0.1:\${PORT_VMESS}" --logfile "${WORK_DIR}/argo.log"
 elif [[ "\${ARGO_MODE:-off}" == "fixed" ]]; then
-    exec "${CF_BIN}" tunnel --no-autoupdate --edge-ip-version auto --protocol http2 run --token "\${ARGO_TOKEN}"
+    # cloudflared 原生读取环境变量 TUNNEL_TOKEN，命令行不再暴露 Token
+    exec "${CF_BIN}" tunnel --no-autoupdate --edge-ip-version auto --protocol http2 run
 fi
 EOF
     chmod 700 "$ARGO_RUN_SH"
@@ -1805,6 +1813,7 @@ EOF
 
 setup_argo_service() {
     detect_os
+    install_shortcut
     write_argo_runner
     if [[ "$INIT_SYS" == "systemd" ]]; then
         cat > "/etc/systemd/system/${SERVICE_ARGO}.service" <<EOF
