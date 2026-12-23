@@ -25,12 +25,13 @@ CONFIG_FILE="${WORK_DIR}/config.json"
 NODES_FILE="${WORK_DIR}/nodes.txt"
 SUB_FILE="${WORK_DIR}/sub.txt"
 CLASH_FILE="${WORK_DIR}/clash.yaml"
+LOON_FILE="${WORK_DIR}/loon.conf"
 CLIENT_SB_FILE="${WORK_DIR}/client-singbox.json"
 SUB_SERVER_PY="${WORK_DIR}/sub_server.py"
 
 SB_BIN="${MYSB_SB_BIN:-/usr/local/bin/sing-box}"
 CF_BIN="${MYSB_CF_BIN:-/usr/local/bin/cloudflared}"
-SELF_BIN="/usr/local/bin/mysb"
+SELF_BIN="/usr/local/bin/yx"
 
 SERVICE_SB="mysb-sing-box"
 SERVICE_ARGO="mysb-argo"
@@ -520,7 +521,7 @@ issue_acme_cert() {
 
     mkdir -p "$CERT_DIR"
     chmod 700 "$CERT_DIR"
-    local reload_cmd="systemctl restart ${SERVICE_SB} >/dev/null 2>&1 || rc-service ${SERVICE_SB} restart >/dev/null 2>&1 || true"
+    local reload_cmd="systemctl restart ${SERVICE_SB} ${SERVICE_SUB} >/dev/null 2>&1 || (rc-service ${SERVICE_SB} restart; rc-service ${SERVICE_SUB} restart) >/dev/null 2>&1 || true"
     "$HOME/.acme.sh/acme.sh" --install-cert -d "$domain" --ecc \
         --fullchain-file "${CERT_DIR}/cert.pem" \
         --key-file "${CERT_DIR}/private.key" \
@@ -879,12 +880,16 @@ with open(config_path, "w", encoding="utf-8") as f:
 os.chmod(config_path, 0o600)
 
 # ------------------------------------------------------------------------------
-# 2. 生成单节点分享链接 + Clash/Mihomo 代理列表 + Sing-box 客户端出站列表
+# 2. 生成单节点分享链接 + Clash/Mihomo + Loon + Sing-box 客户端出站列表
 # ------------------------------------------------------------------------------
 links = []
 clash_proxies = []
+loon_lines = []
 sb_outbounds = []
 proxy_names = []
+
+def loon_bool(b):
+    return "true" if b else "false"
 
 def add_vmess_node(name, host, port, ws_host, use_tls, sni):
     vmess_obj = {
@@ -925,6 +930,19 @@ def add_vmess_node(name, host, port, ws_host, use_tls, sni):
         cp["servername"] = sni
         cp["skip-cert-verify"] = False
     clash_proxies.append(cp)
+
+    loon_parts = [
+        f'{name} = VMess,{host},{port},auto,"{uuid_val}"',
+        "transport=ws",
+        "alterId=0",
+        f'path="{ws_path}"',
+    ]
+    if ws_host:
+        loon_parts.append(f"host={ws_host}")
+    if use_tls:
+        loon_parts.extend(["over-tls=true", f"sni={sni}", "skip-cert-verify=false"])
+    loon_parts.append("udp=true")
+    loon_lines.append(",".join(loon_parts))
 
     sbo = {
         "type": "vmess",
@@ -979,6 +997,10 @@ if en_vless:
             "short-id": reality_sid,
         },
     })
+    loon_lines.append(
+        f'{name} = VLESS,{server_ip},{p_vless},"{uuid_val}",transport=tcp,flow=xtls-rprx-vision,'
+        f'public-key="{reality_pub}",short-id={reality_sid},over-tls=true,sni={reality_sni},tls-profile=chrome,udp=true'
+    )
     sb_outbounds.append({
         "type": "vless",
         "tag": name,
@@ -1029,6 +1051,10 @@ if en_hy2:
         "alpn": ["h3"],
         "skip-cert-verify": skip_cert_verify,
     })
+    loon_lines.append(
+        f'{name} = Hysteria2,{tls_host},{p_hy2},"{hy2_pass}",sni={tls_sni},'
+        f'skip-cert-verify={loon_bool(skip_cert_verify)},alpn="h3",udp=true'
+    )
     sb_outbounds.append({
         "type": "hysteria2",
         "tag": name,
@@ -1103,6 +1129,10 @@ if en_anytls:
         "sni": tls_sni,
         "skip-cert-verify": skip_cert_verify,
     })
+    loon_lines.append(
+        f'{name} = AnyTLS,{tls_host},{p_anytls},"{anytls_pass}",sni={tls_sni},'
+        f'skip-cert-verify={loon_bool(skip_cert_verify)},tls-profile=chrome,idle-session-timeout=30,udp=true'
+    )
     sb_outbounds.append({
         "type": "anytls",
         "tag": name,
@@ -1118,12 +1148,15 @@ if en_anytls:
     })
     proxy_names.append(name)
 
-# 写入 nodes.txt 与 Base64 sub.txt
+# 写入 nodes.txt、Base64 sub.txt、Loon 原生订阅 loon.conf
 nodes_text = "\n".join(links) + ("\n" if links else "")
 with open(os.path.join(work_dir, "nodes.txt"), "w", encoding="utf-8") as f:
     f.write(nodes_text)
 with open(os.path.join(work_dir, "sub.txt"), "w", encoding="utf-8") as f:
     f.write(base64.b64encode(nodes_text.encode("utf-8")).decode("ascii") + "\n")
+with open(os.path.join(work_dir, "loon.conf"), "w", encoding="utf-8") as f:
+    f.write("# Generated locally by MySB for Loon\n[Proxy]\n")
+    f.write("\n".join(loon_lines) + ("\n" if loon_lines else ""))
 
 # ------------------------------------------------------------------------------
 # 3. 写入 Clash / Mihomo (Clash Party / Clash Verge / OpenClash) YAML
@@ -1274,7 +1307,7 @@ with open(os.path.join(work_dir, "client-singbox.json"), "w", encoding="utf-8") 
     json.dump(client_sb, f, indent=2, ensure_ascii=False)
     f.write("\n")
 
-for fn in ("nodes.txt", "sub.txt", "clash.yaml", "client-singbox.json"):
+for fn in ("nodes.txt", "sub.txt", "clash.yaml", "loon.conf", "client-singbox.json"):
     os.chmod(os.path.join(work_dir, fn), 0o600)
 PYEOF
 }
@@ -1572,52 +1605,96 @@ start_argo_fixed() {
 }
 
 # ==============================================================================
-# 本地安全 HTTP 订阅服务（默认关闭，开启后仅凭随机长 Token 访问）
+# 本地安全通用订阅服务（单链接自适应 Clash/Loon/Sing-box/Base64 + 自动 HTTPS）
 # ==============================================================================
 
 write_sub_server_py() {
     cat > "$SUB_SERVER_PY" <<'PYEOF'
 #!/usr/bin/env python3
-"""极简只读本地订阅服务：仅允许带有效随机 Token 的精确路径，其余一律 404。"""
+"""安全只读本地通用订阅服务：
+- 仅允许带有效随机 Token 的精确路径，其余一律 404；
+- /sub/<TOKEN> 自动根据客户端 User-Agent（或 ?target=clash|loon|singbox|base64|nodes）
+  返回对应格式：Clash/Mihomo/Stash -> clash.yaml，Loon -> loon.conf，
+  Sing-box -> client-singbox.json，其他(Shadowrocket/v2rayN等) -> Base64 sub.txt；
+- 当传入有效 ACME 证书与私钥路径时，自动启用原生 HTTPS (TLS)。
+"""
 import hmac
 import http.server
 import os
+import ssl
 import sys
+import urllib.parse
 
 WORK_DIR = sys.argv[1]
 PORT = int(sys.argv[2])
 TOKEN = sys.argv[3]
+CERT_PEM = sys.argv[4] if len(sys.argv) > 4 else ""
+KEY_PEM = sys.argv[5] if len(sys.argv) > 5 else ""
 
-ROUTES = {
-    f"/sub/{TOKEN}": ("sub.txt", "text/plain; charset=utf-8"),
-    f"/nodes/{TOKEN}": ("nodes.txt", "text/plain; charset=utf-8"),
-    f"/clash/{TOKEN}": ("clash.yaml", "text/yaml; charset=utf-8"),
-    f"/singbox/{TOKEN}": ("client-singbox.json", "application/json; charset=utf-8"),
+FORMATS = {
+    "base64":  ("sub.txt", "text/plain; charset=utf-8", "yx-sub.txt"),
+    "nodes":   ("nodes.txt", "text/plain; charset=utf-8", "yx-nodes.txt"),
+    "clash":   ("clash.yaml", "text/yaml; charset=utf-8", "yx-clash.yaml"),
+    "loon":    ("loon.conf", "text/plain; charset=utf-8", "yx-loon.conf"),
+    "singbox": ("client-singbox.json", "application/json; charset=utf-8", "yx-singbox.json"),
 }
+
+EXPLICIT_ROUTES = {
+    f"/clash/{TOKEN}":   "clash",
+    f"/loon/{TOKEN}":    "loon",
+    f"/singbox/{TOKEN}": "singbox",
+    f"/nodes/{TOKEN}":   "nodes",
+    f"/base64/{TOKEN}":  "base64",
+}
+
+def detect_target(ua, query_params):
+    forced = (query_params.get("target") or [""])[0].lower().strip()
+    if forced in FORMATS:
+        return forced
+    u = (ua or "").lower()
+    if any(k in u for k in ("clash", "mihomo", "stash", "meta", "verge", "flclash")):
+        return "clash"
+    if "loon" in u:
+        return "loon"
+    if any(k in u for k in ("sing-box", "singbox", "sfa", "sfi", "sfw", "hiddify")):
+        return "singbox"
+    return "base64"
 
 class SafeSubHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        path = self.path.split("?", 1)[0]
-        matched = None
-        for route, target in ROUTES.items():
-            if hmac.compare_digest(path, route):
-                matched = target
-                break
-        if not matched:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        fmt_key = None
+        if hmac.compare_digest(path, f"/sub/{TOKEN}"):
+            fmt_key = detect_target(self.headers.get("User-Agent", ""), qs)
+        else:
+            for route, key in EXPLICIT_ROUTES.items():
+                if hmac.compare_digest(path, route):
+                    fmt_key = key
+                    break
+
+        if not fmt_key:
             self.send_response(404)
             self.end_headers()
             return
-        fname, ctype = matched
+
+        fname, ctype, dl_name = FORMATS[fmt_key]
         fpath = os.path.join(WORK_DIR, fname)
         if not os.path.isfile(fpath):
             self.send_response(404)
             self.end_headers()
             return
+
         with open(fpath, "rb") as f:
             body = f.read()
+
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition", f'attachment; filename="{dl_name}"')
+        self.send_header("Profile-Update-Interval", "24")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
@@ -1630,6 +1707,11 @@ class DualStackHTTPServer(http.server.ThreadingHTTPServer):
 
 if __name__ == "__main__":
     srv = DualStackHTTPServer(("0.0.0.0", PORT), SafeSubHandler)
+    if CERT_PEM and KEY_PEM and os.path.isfile(CERT_PEM) and os.path.isfile(KEY_PEM):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(certfile=CERT_PEM, keyfile=KEY_PEM)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
     srv.serve_forever()
 PYEOF
     chmod 700 "$SUB_SERVER_PY"
@@ -1642,15 +1724,20 @@ enable_sub_service() {
     save_settings
     detect_os
 
+    local tls_args=""
+    if [[ "$CERT_MODE" == "acme" && -n "$ACME_DOMAIN" && -f "${CERT_DIR}/cert.pem" && -f "${CERT_DIR}/private.key" ]]; then
+        tls_args=" ${CERT_DIR}/cert.pem ${CERT_DIR}/private.key"
+    fi
+
     if [[ "$INIT_SYS" == "systemd" ]]; then
         cat > "/etc/systemd/system/${SERVICE_SUB}.service" <<EOF
 [Unit]
-Description=MySB Local Subscription HTTP Server
+Description=MySB Local Universal Subscription Server
 After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/env python3 ${SUB_SERVER_PY} ${WORK_DIR} ${SUB_PORT} ${SUB_TOKEN}
+ExecStart=/usr/bin/env python3 ${SUB_SERVER_PY} ${WORK_DIR} ${SUB_PORT} ${SUB_TOKEN}${tls_args}
 Restart=on-failure
 RestartSec=3s
 
@@ -1663,9 +1750,9 @@ EOF
         cat > "/etc/init.d/${SERVICE_SUB}" <<EOF
 #!/sbin/openrc-run
 name="${SERVICE_SUB}"
-description="MySB Local Subscription HTTP Server"
+description="MySB Local Universal Subscription Server"
 command="/usr/bin/env"
-command_args="python3 ${SUB_SERVER_PY} ${WORK_DIR} ${SUB_PORT} ${SUB_TOKEN}"
+command_args="python3 ${SUB_SERVER_PY} ${WORK_DIR} ${SUB_PORT} ${SUB_TOKEN}${tls_args}"
 command_background="yes"
 pidfile="/run/${SERVICE_SUB}.pid"
 
@@ -1696,23 +1783,39 @@ disable_sub_service() {
     fi
     SUB_ENABLE="0"
     save_settings
-    log_info "本地 HTTP 订阅服务已关闭"
+    log_info "本地通用订阅服务已关闭"
 }
 
 show_sub_urls() {
     load_settings
     if [[ "$SUB_ENABLE" != "1" ]]; then
-        log_warn "本地 HTTP 订阅服务当前未开启（默认关闭以减少暴露面）"
+        log_warn "本地通用订阅服务当前未开启（默认关闭以减少暴露面）"
         return 0
     fi
+    local scheme="http"
     local host="$SERVER_IP"
-    [[ "$CERT_MODE" == "acme" && -n "$ACME_DOMAIN" ]] && host="$ACME_DOMAIN"
+    if [[ "$CERT_MODE" == "acme" && -n "$ACME_DOMAIN" && -f "${CERT_DIR}/cert.pem" ]]; then
+        scheme="https"
+        host="$ACME_DOMAIN"
+    fi
     [[ "$host" == *:* ]] && host="[${host}]"
-    log_title "本地订阅链接（请妥善保管 Token，切勿外泄）"
-    echo -e "Base64 通用订阅 (v2rayN/Shadowrocket): ${CYAN}http://${host}:${SUB_PORT}/sub/${SUB_TOKEN}${NC}"
-    echo -e "Clash / Mihomo (Clash Party) 订阅:     ${CYAN}http://${host}:${SUB_PORT}/clash/${SUB_TOKEN}${NC}"
-    echo -e "Sing-box 客户端 (SFA/SFI/SFW) 订阅:    ${CYAN}http://${host}:${SUB_PORT}/singbox/${SUB_TOKEN}${NC}"
-    echo -e "明文节点列表:                          ${CYAN}http://${host}:${SUB_PORT}/nodes/${SUB_TOKEN}${NC}"
+
+    log_title "本地通用订阅链接（请妥善保管 Token，切勿外泄）"
+    echo -e "${GREEN}${BOLD}★ 万能自适应通用订阅（Clash / Loon / Sing-box / Shadowrocket / v2rayN 一链通用）：${NC}"
+    echo -e "  ${CYAN}${scheme}://${host}:${SUB_PORT}/sub/${SUB_TOKEN}${NC}\n"
+    echo -e "指定格式独立链接（按需备用）："
+    echo -e "  Clash / Mihomo (Clash Party): ${CYAN}${scheme}://${host}:${SUB_PORT}/clash/${SUB_TOKEN}${NC}"
+    echo -e "  Loon 原生订阅:                ${CYAN}${scheme}://${host}:${SUB_PORT}/loon/${SUB_TOKEN}${NC}"
+    echo -e "  Sing-box (SFA/SFI/SFW):       ${CYAN}${scheme}://${host}:${SUB_PORT}/singbox/${SUB_TOKEN}${NC}"
+    echo -e "  Base64 (v2rayN/小火箭):       ${CYAN}${scheme}://${host}:${SUB_PORT}/base64/${SUB_TOKEN}${NC}"
+    if [[ "$scheme" == "http" ]]; then
+        echo ""
+        log_warn "当前为免域名模式，订阅使用 HTTP。如需真 HTTPS 通用订阅（Loon/iOS 强烈推荐）："
+        log_warn "  → 去主菜单选 [4. 证书管理] 绑定域名申请免费 ACME 证书，订阅会自动升级为受信任 HTTPS！"
+    else
+        echo ""
+        log_info "当前已启用受信任 Let's Encrypt HTTPS 加密订阅，Clash / Loon / iOS 可直接导入。"
+    fi
 }
 
 # ==============================================================================
@@ -1744,6 +1847,7 @@ show_nodes() {
     echo -e "  明文分享链接 : ${CYAN}${NODES_FILE}${NC}"
     echo -e "  Base64 订阅  : ${CYAN}${SUB_FILE}${NC}"
     echo -e "  Clash/Mihomo : ${CYAN}${CLASH_FILE}${NC}"
+    echo -e "  Loon 原生配置: ${CYAN}${LOON_FILE}${NC}"
     echo -e "  Sing-box JSON: ${CYAN}${CLIENT_SB_FILE}${NC}"
 
     if [[ "$SUB_ENABLE" == "1" ]]; then
@@ -1773,7 +1877,7 @@ install_shortcut() {
     script_path="$(readlink -f "$0" 2>/dev/null || echo "$0")"
     if [[ -f "$script_path" && "$script_path" != "$SELF_BIN" ]]; then
         install -m 755 "$script_path" "$SELF_BIN"
-        log_info "已安装本地快捷命令: mysb（随时输入 mysb 即可打开菜单，无需联网）"
+        log_info "已安装本地快捷命令: yx（随时输入 yx 即可打开菜单，无需联网）"
     fi
 }
 
@@ -1913,17 +2017,20 @@ menu_cert() {
             read -rp "输入自签证书伪装域名 [默认 www.bing.com]: " d
             generate_self_signed_cert "${d:-www.bing.com}"
             generate_all_configs && check_and_reload_sb
+            [[ "$SUB_ENABLE" == "1" ]] && enable_sub_service
             ;;
         2)
             read -rp "输入已解析到本机 IP 的域名: " d
             read -rp "输入通知邮箱（可回车跳过）: " m
             issue_acme_cert "$d" "$m"
             generate_all_configs && check_and_reload_sb
+            [[ "$SUB_ENABLE" == "1" ]] && enable_sub_service
             ;;
         3)
             if [[ -x "$HOME/.acme.sh/acme.sh" && -n "$ACME_DOMAIN" ]]; then
                 "$HOME/.acme.sh/acme.sh" --renew -d "$ACME_DOMAIN" --ecc --force
                 service_restart "$SERVICE_SB"
+                [[ "$SUB_ENABLE" == "1" ]] && service_restart "$SERVICE_SUB"
             else
                 log_warn "当前未配置 ACME 域名证书"
             fi
@@ -2039,12 +2146,14 @@ menu_routing() {
 
 menu_sub() {
     load_settings
-    log_title "本地 HTTP 订阅服务管理"
-    echo -e "当前状态: $([[ "$SUB_ENABLE" == "1" ]] && echo -e "${GREEN}已开启 (端口 ${SUB_PORT})${NC}" || echo -e "${YELLOW}已关闭（推荐平时关闭，导入后可随时关闭）${NC}")"
-    echo "1. 开启 / 重启本地 HTTP 订阅服务"
+    log_title "本地通用订阅服务（自动 HTTPS + Clash/Loon/Sing-box 自适应）"
+    local mode_tip="HTTP"
+    [[ "$CERT_MODE" == "acme" && -n "$ACME_DOMAIN" && -f "${CERT_DIR}/cert.pem" ]] && mode_tip="HTTPS (${ACME_DOMAIN})"
+    echo -e "当前状态: $([[ "$SUB_ENABLE" == "1" ]] && echo -e "${GREEN}已开启 (端口 ${SUB_PORT}, ${mode_tip})${NC}" || echo -e "${YELLOW}已关闭（按需开启，支持 HTTPS 自适应通用订阅）${NC}")"
+    echo "1. 开启 / 重启本地通用订阅服务"
     echo "2. 查看订阅地址"
     echo "3. 轮换安全 Token 与端口"
-    echo "4. 关闭本地 HTTP 订阅服务"
+    echo "4. 关闭本地通用订阅服务"
     echo "0. 返回主菜单"
     read -rp "请选择: " ch
     case "$ch" in
@@ -2209,7 +2318,7 @@ main_menu() {
         echo " 4. 证书管理（自签证书 ↔ ACME 真实域名证书）"
         echo " 5. Argo 隧道管理（临时隧道 / 固定隧道 / 优选 IP）"
         echo " 6. 分流与网络设置（原生 WARP / IPv4-v6 优先 / BBR）"
-        echo " 7. 本地 HTTP 订阅服务（默认关闭，带随机 Token）"
+        echo " 7. 本地通用订阅服务（单链接自适应 Clash/Loon/Sing-box + 自动 HTTPS）"
         echo " 8. 服务管理（启停 / 重启 / 配置检查 / 实时日志）"
         echo " 9. 更新 sing-box 内核至官方最新版（带 SHA-256 校验）"
         echo "10. 彻底卸载清理"

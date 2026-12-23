@@ -1,41 +1,27 @@
-# MySB — 自建安全版 Sing-box 五协议一键部署脚本
+# MySB — 自建安全版 Sing-box 一键部署脚本
 
-对标 `sing-box-yg` 核心体验、从零手写的干净自建版脚本：全部明文可读、零混淆、零回传遥测、零第三方订阅转换，二进制仅从官方 GitHub Release 拉取并自动核验 SHA-256。
+对标 `sing-box-yg` 核心体验、从零手写的干净自建版脚本：100% 明文可读、零混淆、零回传遥测、零第三方订阅转换，二进制仅从官方 GitHub Release 拉取并自动核验 SHA-256。
 
-## 为什么这套脚本更安全（如何自己审计）
+## 两个版本怎么选
 
-1. **单文件纯明文**：全部逻辑集中在 `mysb.sh` 单文件内，没有任何 base64 加密命令、没有 `eval` 执行远程代码、没有第三方短链或统计接口。
-2. **唯一官方二进制源 + SHA-256 校验**：
-   - `sing-box` 仅从 `https://github.com/SagerNet/sing-box/releases` 官方拉取，并用 GitHub API 返回的 `digest (sha256)` 自动校验完整性。
-   - `cloudflared`（仅启用 Argo 时下载）仅从 `https://github.com/cloudflare/cloudflared/releases` 官方拉取并校验 SHA-256。
-   - 证书签发仅用本机 `openssl` 自签或官方 `https://get.acme.sh`。
-3. **离线快捷命令不静默联网**：安装后的 `mysb` 命令直接执行本地 `/usr/local/bin/mysb`，不会每次打开菜单都从网上拉取不明更新。
-4. **本地生成全部配置与订阅**：分享链接、Base64 订阅、Clash/Mihomo YAML、Sing-box JSON 全部在本机生成，节点信息永不经过任何在线转换站。
-5. **默认最小暴露面**：
-   - 配置文件与私钥自动设 `chmod 600`。
-   - 每次修改配置先跑 `sing-box check`，通过才重启。
-   - 本地 HTTP 订阅服务默认**关闭**，按需开启时强制 24 位随机长 Token 恒定时间比对，导入客户端后建议随手关闭。
+| 脚本 | 适用场景 | 包含协议 | 特点 |
+| --- | --- | --- | --- |
+| **`mysb.sh`（五协议全能版）** | 普通线路 / 国际线路 / 丢包线路 / 需 Argo 兜底 | VLESS-Reality-Vision + VMess-WS(Argo) + Hysteria2 + TUIC v5 + AnyTLS | 全协议覆盖，支持 UDP 抗丢包与 Cloudflare Argo 优选 IP |
+| **`mysb-lite.sh`（二合一优化线路版）** | **CN2 GIA / 9929 / CMIN2 等精品优化线路** | **VLESS-Reality-Vision + AnyTLS** | 纯 TCP 极简低开销，VLESS 优先抢占 443，内置 BBR + fq + TFO + 缓冲区调优，AnyTLS 连接池保活，Clash 自带故障转移组 |
 
-## 支持功能一览
+> 两个版本安装完成后，快捷命令统一为 **`yx`**（离线运行本地副本，随时输入 `yx` 打开管理菜单，不静默联网）。
 
-- **五协议一键共存**（可单独开关）：
-  - `VLESS + Reality + Vision`（TCP，免证书，抗主动探测）
-  - `VMess + WebSocket`（TCP，支持直连 TLS 或 Cloudflare Argo 隧道 + 优选 IP）
-  - `Hysteria2`（UDP，抗丢包高速）
-  - `TUIC v5`（UDP，BBR 拥塞控制）
-  - `AnyTLS`（TCP，sing-box 1.12+ 原生协议）
-- **兼容系统**：Ubuntu / Debian / CentOS / Rocky / Alma / Fedora（`systemd`）与 Alpine Linux（`OpenRC` + 自动匹配 `musl` 包），支持 `amd64 / arm64 / armv7 / 386`，支持纯 IPv4 / 纯 IPv6 / 双栈。
-- **双证书切换**：默认免域名本地自签 ECDSA P-256 证书（回车三次即完成部署）；可随时在菜单 4 一键切换为 Let's Encrypt ACME 真实域名证书并自动续签。
-- **Argo 隧道**：支持临时隧道（免域名）与固定隧道（Zero Trust Token），支持填多个优选 IP 批量输出节点。
-- **原生分流**：按 sing-box 1.12–1.14+ 新规范生成配置（无弃用警告），内置原生 WireGuard Endpoint 对接 Cloudflare WARP（仅指定域名或全局），支持出站 IPv4/IPv6 优先切换与 BBR 开启。
+---
 
-## 使用方法
+## 快速安装
 
-### 方式一：VPS 一键下载运行（最方便）
+### 版本 A：二合一优化线路版（仅 VLESS-Reality + AnyTLS）
 
-仓库地址：`https://github.com/y405850779/my-sing-box`
+```bash
+curl -fsSL https://raw.githubusercontent.com/y405850779/my-sing-box/main/mysb-lite.sh -o /root/mysb-lite.sh && bash /root/mysb-lite.sh
+```
 
-在 Linux VPS 上直接执行：
+### 版本 B：五协议全能版
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/y405850779/my-sing-box/main/mysb.sh -o /root/mysb.sh && bash /root/mysb.sh
@@ -44,41 +30,40 @@ curl -fsSL https://raw.githubusercontent.com/y405850779/my-sing-box/main/mysb.sh
 安装完成后，以后在 VPS 上随时输入：
 
 ```bash
-mysb
+yx
 ```
 
-即可唤出管理菜单（完全离线运行本地脚本，不静默联网）。
+即可唤出管理菜单。
 
-### 方式二：本地直接上传到 VPS 运行
+---
 
-在本地电脑终端执行（替换成你的 VPS IP）：
+## HTTPS 万能通用订阅（一条链接通吃 Clash / Loon / Sing-box / Shadowrocket / v2rayN）
 
-```bash
-scp mysb.sh root@你的VPS_IP:/root/mysb.sh
-ssh root@你的VPS_IP "bash /root/mysb.sh"
-```
+两个脚本均已内置 **单链接自适应通用订阅服务**（默认关闭，在菜单开启）：
 
-## 客户端导入方式
+1. **一条链接自动识别客户端**：
+   - `https://你的域名:订阅端口/sub/你的随机Token`
+   - 服务端自动读取请求头 `User-Agent` 分发对应原生格式（也可用 `?target=clash|loon|singbox|base64` 手动指定）：
+     - **Clash Party / Clash Verge / Mihomo / Stash / OpenClash** → 自动返回 `clash.yaml`
+     - **Loon（iOS/macOS）** → 自动返回原生 `loon.conf`（VLESS-Reality、AnyTLS、Hysteria2、VMess 全部原生语法）
+     - **Sing-box（SFA / SFI / SFW）** → 自动返回 `client-singbox.json`（适配 1.12–1.14+）
+     - **Shadowrocket / v2rayN / Nekobox 等** → 自动返回 Base64 通用订阅 `sub.txt`
+2. **如何启用受信任的真 HTTPS 订阅（iOS / Loon 必备）**：
+   - 准备一个你自己的域名（或二级域名，例如 `sub.yourdomain.com`），把 DNS 的 A/AAAA 记录解析到 VPS IP；
+   - 在安装第 3 步选 `2=ACME真实域名证书`，或安装后输入 `yx` → 选 **证书管理** 申请免费 Let's Encrypt ACME 证书；
+   - 再去菜单开启 **本地通用订阅服务**，脚本会自动用 Python 标准库 `ssl` 套上你的 ACME 真证书对外提供受信任 HTTPS（无需额外安装 Nginx 或 Caddy），续签证书时自动重启生效。
+3. **如果你不想在 VPS 上开放订阅端口**：
+   - 所有格式文件都会离线保存在 `/etc/my-sb/`（五协议版）或 `/etc/my-sb-lite/`（二合一版），直接用 `scp` 拉回本地导入即可：
+     - `nodes.txt` / `sub.txt` / `clash.yaml` / `loon.conf` / `client-singbox.json`
 
-所有产物均保存在 VPS 的 `/etc/my-sb/` 目录：
+---
 
-| 文件 | 适用客户端 |
-| --- | --- |
-| `/etc/my-sb/nodes.txt` | v2rayN、Shadowrocket、Nekobox、v2rayNG（逐行复制或终端扫码） |
-| `/etc/my-sb/sub.txt` | Base64 通用订阅 |
-| `/etc/my-sb/clash.yaml` | Clash Party (Mihomo Party)、Clash Verge Rev、OpenClash（直接导入或通过菜单 7 临时开本地订阅拉取） |
-| `/etc/my-sb/client-singbox.json` | Sing-box 官方客户端 SFA / SFI / SFW（1.12 ~ 1.14+） |
+## 为什么这套脚本更安全（可自行逐行审计）
 
-例如用 `scp` 直接把 Clash 配置拉回本地电脑导入 Clash Party（甚至不需要开任何 HTTP 订阅端口）：
-
-```bash
-scp root@你的VPS_IP:/etc/my-sb/clash.yaml ./my-vps-clash.yaml
-```
-
-## 常用提示
-
-- 云厂商（阿里云/腾讯云/AWS/甲骨文/GCP 等）控制台若有安全组，记得放行安装完成后显示的 TCP 和 UDP 端口（尤其是 Hysteria2 和 TUIC 的 **UDP** 端口）。
-- 脚本内置 `--self-test` 参数，可在任意带 `bash` 与 `python3` 的机器上无侵入验证五协议配置生成是否正常：
-  ```bash
-  bash mysb.sh --self-test
-  ```
+1. **单文件纯明文**：没有 base64 混淆命令、没有 `eval` 执行远程代码、没有统计回传接口。
+2. **官方唯一二进制源 + SHA-256 校验**：
+   - `sing-box` 仅从 `https://github.com/SagerNet/sing-box/releases` 官方拉取并校验 SHA-256；
+   - `cloudflared`（仅五协议版开启 Argo 时下载）仅从 `https://github.com/cloudflare/cloudflared/releases` 拉取并校验 SHA-256；
+   - 证书仅用本机 `openssl` 自签或官方 `https://get.acme.sh`。
+3. **零第三方订阅转换**：所有客户端配置（含 Clash / Loon / Sing-box）全部在 VPS 本机离线生成，节点与密码永不经过外部转换站。
+4. **最小暴露面**：配置与私钥自动 `chmod 600`；每次改配置先 `sing-box check` 通过再重启；本地订阅默认关闭，开启时强制 24 位随机长 Token 恒定时间比对，其余路径一律 404。
