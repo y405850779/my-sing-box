@@ -31,7 +31,25 @@
 
 ## 使用方法
 
-### 方式一：直接上传到 VPS 运行（最安全，不经过任何外部托管）
+### 方式一：VPS 一键下载运行（最方便）
+
+仓库地址：`https://github.com/y405850779/my-sing-box`
+
+在 Linux VPS 上直接执行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/y405850779/my-sing-box/main/mysb.sh -o /root/mysb.sh && bash /root/mysb.sh
+```
+
+安装完成后，以后在 VPS 上随时输入：
+
+```bash
+mysb
+```
+
+即可唤出管理菜单（完全离线运行本地脚本，不静默联网）。
+
+### 方式二：本地直接上传到 VPS 运行
 
 在本地电脑终端执行（替换成你的 VPS IP）：
 
@@ -39,28 +57,6 @@
 scp mysb.sh root@你的VPS_IP:/root/mysb.sh
 ssh root@你的VPS_IP "bash /root/mysb.sh"
 ```
-
-安装完成后，以后在 VPS 上直接输入：
-
-```bash
-mysb
-```
-
-即可随时唤出管理菜单。
-
-### 方式二：从你自己的私有 GitHub 仓库拉取
-
-本仓库地址：`https://github.com/y405850779/my-sing-box`（私有仓库）。
-
-在 VPS 上带上你的 GitHub Personal Access Token（具备 `repo` 或该仓库只读 `Contents: Read` 权限）下载并执行：
-
-```bash
-curl -fsSL -H "Authorization: Bearer 你的GitHub_Token" \
-  https://raw.githubusercontent.com/y405850779/my-sing-box/main/mysb.sh \
-  -o /root/mysb.sh && bash /root/mysb.sh
-```
-
-> 提示：如果后续把仓库改成 Public（公开），去掉 `-H "Authorization: ..."` 即可直接免密拉取。建议始终先 `-o` 下载落地再执行，不裸跑 `curl | bash`。
 
 ## 客户端导入方式
 
