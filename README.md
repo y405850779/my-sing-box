@@ -4,7 +4,7 @@
 
 ## 为什么这套脚本更安全（如何自己审计）
 
-1. **单文件纯明文**：`mysb.sh` 约 750 行，没有任何 base64 加密命令、没有 `eval` 执行远程代码、没有第三方短链或统计接口。
+1. **单文件纯明文**：全部逻辑集中在 `mysb.sh` 单文件内，没有任何 base64 加密命令、没有 `eval` 执行远程代码、没有第三方短链或统计接口。
 2. **唯一官方二进制源 + SHA-256 校验**：
    - `sing-box` 仅从 `https://github.com/SagerNet/sing-box/releases` 官方拉取，并用 GitHub API 返回的 `digest (sha256)` 自动校验完整性。
    - `cloudflared`（仅启用 Argo 时下载）仅从 `https://github.com/cloudflare/cloudflared/releases` 官方拉取并校验 SHA-256。
