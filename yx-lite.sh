@@ -15,7 +15,7 @@
 set -uo pipefail
 
 VERSION="2.1.0"
-REPO_RAW_URL="https://raw.githubusercontent.com/y405850779/my-sing-box/main/mysb-lite.sh"
+REPO_RAW_URL="https://raw.githubusercontent.com/y405850779/my-sing-box/main/yx-lite.sh"
 
 WORK_DIR="${MYSB_LITE_WORK_DIR:-/etc/my-sb-lite}"
 CERT_DIR="${WORK_DIR}/cert"
