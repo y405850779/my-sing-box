@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# MySB-Lite v2.0.0 - 自建安全版 Sing-box 二合一优化线路专用脚本
-#                    (VLESS-Reality-Vision + AnyTLS，纯 TCP 极简版)
+# Yx-Lite v2.1.0 - 自建安全版 Sing-box 二合一优化线路专用脚本
+#                  (VLESS-Reality-Vision + AnyTLS，纯 TCP 极简版)
 # ------------------------------------------------------------------------------
 # 适用场景：CN2 GIA / 9929 / CMIN2 / 精品优化直连线路 VPS
 # 设计原则：
 #   1. 100% 明文可读、单文件自包含、零混淆、零遥测、零第三方订阅转换。
 #   2. 二进制仅从官方 GitHub Release 下载，核验 SHA-256，支持 API 限流兜底与指定版本。
 #   3. 适配 sing-box 1.12 ~ 1.14+ 规范，纯 TCP 双协议（VLESS 优先 443 + AnyTLS 连接池）。
-#   4. 开箱即享优化：BBR+fq+TFO+缓冲、MTU 1500 自动修正、双栈 -v6 副本、干净出口、
-#      精确 iptables 放行链、ACME HTTP-01/DNS-01 证书、真双栈非阻塞 HTTPS 通用订阅。
+#   4. 开箱即享优化：BBR+fq+TFO+缓冲、MTU 1500 自动修正、地区自动识别工整命名、
+#      双栈 -v6 副本、干净出口、精确 iptables 放行链、一键刷新订阅与真双栈 HTTPS 订阅。
 # ==============================================================================
 
 set -uo pipefail
 
-VERSION="2.0.0"
+VERSION="2.1.0"
 REPO_RAW_URL="https://raw.githubusercontent.com/y405850779/my-sing-box/main/mysb-lite.sh"
 
 WORK_DIR="${MYSB_LITE_WORK_DIR:-/etc/my-sb-lite}"
@@ -228,12 +228,59 @@ detect_public_ip() {
     done
 }
 
+detect_server_region() {
+    local target_ip="${1:-}"
+    local cc="" raw=""
+    local -a urls=(
+        "https://cloudflare.com/cdn-cgi/trace"
+        "https://ipinfo.io/country"
+        "https://api.country.is/"
+        "https://ipwho.is/"
+    )
+    if [[ -n "$target_ip" && "$target_ip" =~ ^[0-9a-fA-F.:]+$ ]]; then
+        urls+=("https://api.country.is/${target_ip}")
+    fi
+    local url
+    for url in "${urls[@]}"; do
+        raw="$(curl -4 -fsS --max-time 4 "$url" 2>/dev/null || curl -fsS --max-time 4 "$url" 2>/dev/null || true)"
+        [[ -z "$raw" ]] && continue
+        cc="$(python3 - "$raw" <<'PY' 2>/dev/null || true
+import json, re, sys
+text = sys.argv[1].strip()
+code = ""
+if text.startswith("{"):
+    try:
+        data = json.loads(text)
+        code = str(data.get("country") or data.get("country_code") or "").strip().upper()
+    except Exception:
+        code = ""
+elif "loc=" in text:
+    m = re.search(r"(?m)^loc=([A-Za-z]{2})\b", text)
+    if m:
+        code = m.group(1).upper()
+else:
+    m = re.match(r"^([A-Za-z]{2})$", text)
+    if m:
+        code = m.group(1).upper()
+if code == "GB":
+    code = "UK"
+if re.match(r"^[A-Z]{2}$", code):
+    print(code)
+PY
+)"
+        [[ "$cc" =~ ^[A-Z]{2}$ ]] && { echo "$cc"; return 0; }
+    done
+    echo ""
+}
+
 # ==============================================================================
 # 配置状态存取（settings.env）
 # ==============================================================================
 
 init_default_settings() {
-    NODE_PREFIX="${NODE_PREFIX:-OptLine}"
+    NODE_REGION="${NODE_REGION:-}"
+    NODE_SUFFIX="${NODE_SUFFIX:-Yx}"
+    NODE_PREFIX="${NODE_PREFIX:-}"
     SERVER_IP="${SERVER_IP:-}"
     SERVER_IPV6="${SERVER_IPV6:-}"
     ENABLE_V6_NODES="${ENABLE_V6_NODES:-0}"
@@ -300,6 +347,8 @@ save_settings() {
     mkdir -p "$WORK_DIR" "$CERT_DIR"
     chmod 700 "$WORK_DIR" "$CERT_DIR"
     cat > "$SETTINGS_FILE" <<EOF
+NODE_REGION=$(printf '%q' "$NODE_REGION")
+NODE_SUFFIX=$(printf '%q' "$NODE_SUFFIX")
 NODE_PREFIX=$(printf '%q' "$NODE_PREFIX")
 SERVER_IP=$(printf '%q' "$SERVER_IP")
 SERVER_IPV6=$(printf '%q' "$SERVER_IPV6")
@@ -645,7 +694,11 @@ def parse_reserved(val):
             pass
     return res if len(res) == 3 else [0, 0, 0]
 
-node_prefix   = (cfg.get("NODE_PREFIX") or "OptLine").replace(",", "-").replace("=", "-")
+node_region   = (cfg.get("NODE_REGION") or "").strip().upper().replace(",", "-").replace("=", "-")
+if not node_region:
+    legacy_prefix = (cfg.get("NODE_PREFIX") or "").strip().replace(",", "-").replace("=", "-")
+    node_region = legacy_prefix if (legacy_prefix and legacy_prefix != "OptLine") else "NODE"
+node_suffix   = (cfg.get("NODE_SUFFIX") or "Yx").strip().replace(",", "-").replace("=", "-")
 server_ip     = cfg.get("SERVER_IP") or "127.0.0.1"
 server_ipv6   = cfg.get("SERVER_IPV6") or ""
 en_v6_nodes   = as_bool("ENABLE_V6_NODES")
@@ -766,8 +819,10 @@ def loon_bool(b):
 
 def emit_pair(raw_host, tls_override, suffix=""):
     t_host = tls_override or raw_host
+    idx = 0
     if en_vless:
-        name = f"{node_prefix}-Reality{suffix}"
+        idx += 1
+        name = f"{node_region}{idx:02d}-{node_suffix}{suffix}" if node_suffix else f"{node_region}{idx:02d}{suffix}"
         q = urllib.parse.urlencode({"encryption": "none", "flow": "xtls-rprx-vision", "security": "reality", "sni": reality_sni, "fp": "chrome", "pbk": reality_pub, "sid": reality_sid, "type": "tcp"})
         links.append(f"vless://{uuid_val}@{url_host(raw_host)}:{p_vless}?{q}#{urllib.parse.quote(name)}")
         clash_proxies.append({
@@ -787,7 +842,8 @@ def emit_pair(raw_host, tls_override, suffix=""):
         proxy_names.append(name)
 
     if en_anytls:
-        name = f"{node_prefix}-AnyTLS{suffix}"
+        idx += 1
+        name = f"{node_region}{idx:02d}-{node_suffix}{suffix}" if node_suffix else f"{node_region}{idx:02d}{suffix}"
         q = urllib.parse.urlencode({"sni": tls_sni, "insecure": str(insecure)})
         links.append(f"anytls://{anytls_pass}@{url_host(t_host)}:{p_anytls}/?{q}#{urllib.parse.quote(name)}")
         clash_proxies.append({
@@ -818,7 +874,7 @@ with open(os.path.join(work_dir, "nodes.txt"), "w", encoding="utf-8") as f:
 with open(os.path.join(work_dir, "sub.txt"), "w", encoding="utf-8") as f:
     f.write(base64.b64encode(nodes_text.encode("utf-8")).decode("ascii") + "\n")
 with open(os.path.join(work_dir, "loon.conf"), "w", encoding="utf-8") as f:
-    f.write("# Generated locally by MySB-Lite v2 for Loon\n[Proxy]\n")
+    f.write("# Generated locally by Yx-Lite v2 for Loon\n[Proxy]\n")
     f.write("\n".join(loon_lines) + ("\n" if loon_lines else ""))
 
 def yaml_scalar(v):
@@ -876,7 +932,7 @@ clash_doc = {
     "rules": ["GEOIP,LAN,DIRECT,no-resolve", "GEOIP,CN,DIRECT,no-resolve", "MATCH,节点选择"],
 }
 with open(os.path.join(work_dir, "clash.yaml"), "w", encoding="utf-8") as f:
-    f.write("# Generated locally by MySB-Lite v2 (VLESS-Reality + AnyTLS)\n")
+    f.write("# Generated locally by Yx-Lite v2 (VLESS-Reality + AnyTLS)\n")
     f.write("\n".join(dump_yaml(clash_doc)) + "\n")
 
 client_outbounds = [
@@ -940,7 +996,7 @@ setup_sb_service() {
     if [[ "$INIT_SYS" == "systemd" ]]; then
         cat > "/etc/systemd/system/${SERVICE_SB}.service" <<EOF
 [Unit]
-Description=MySB-Lite Sing-box Service (VLESS-Reality + AnyTLS)
+Description=Yx-Lite Sing-box Service (VLESS-Reality + AnyTLS)
 After=network-online.target nss-lookup.target ${SERVICE_NET}.service
 Wants=network-online.target
 
@@ -958,15 +1014,19 @@ EOF
         systemctl daemon-reload
         systemctl enable "$SERVICE_SB" >/dev/null 2>&1 || true
     elif [[ "$INIT_SYS" == "openrc" ]]; then
+        local ulimit_line=""
+        if (ulimit -n 1048576) >/dev/null 2>&1; then
+            ulimit_line='rc_ulimit="-n 1048576"'
+        fi
         cat > "/etc/init.d/${SERVICE_SB}" <<EOF
 #!/sbin/openrc-run
 name="${SERVICE_SB}"
-description="MySB-Lite Sing-box Service"
+description="Yx-Lite Sing-box Service"
 command="${SB_BIN}"
 command_args="run -c ${CONFIG_FILE}"
 command_background="yes"
 pidfile="/run/${SERVICE_SB}.pid"
-rc_ulimit="-n 1048576"
+${ulimit_line}
 depend() { need net; after firewall; }
 EOF
         chmod +x "/etc/init.d/${SERVICE_SB}"
@@ -1110,7 +1170,7 @@ EOF
     if [[ "$INIT_SYS" == "systemd" ]]; then
         cat > "/etc/systemd/system/${SERVICE_NET}.service" <<EOF
 [Unit]
-Description=MySB-Lite Firewall Persistence
+Description=Yx-Lite Firewall Persistence
 After=network-online.target
 Wants=network-online.target
 
@@ -1308,6 +1368,7 @@ PYEOF
 }
 
 enable_sub_service() {
+    local quiet="${1:-}"
     load_settings
     write_sub_server_py
     SUB_ENABLE="1"
@@ -1330,7 +1391,7 @@ EOF
     if [[ "$INIT_SYS" == "systemd" ]]; then
         cat > "/etc/systemd/system/${SERVICE_SUB}.service" <<EOF
 [Unit]
-Description=MySB-Lite Local Universal Subscription Server
+Description=Yx-Lite Local Universal Subscription Server
 After=network-online.target
 
 [Service]
@@ -1367,7 +1428,7 @@ EOF
 
     write_and_apply_net_rules
     service_restart "$SERVICE_SUB"
-    show_sub_urls
+    [[ "$quiet" != "--quiet" ]] && show_sub_urls
 }
 
 disable_sub_service() {
@@ -1412,17 +1473,58 @@ show_sub_urls() {
 show_nodes() {
     load_settings
     [[ ! -f "$NODES_FILE" ]] && { log_warn "尚未安装或未生成节点配置"; return 0; }
-    log_title "当前生效协议与端口（纯 TCP 优化线路版）"
-    echo -e "入口地址: ${CYAN}${SERVER_IP}${NC}${SERVER_IPV6:+ | IPv6: ${CYAN}${SERVER_IPV6}${NC} (v6副本=${ENABLE_V6_NODES})} | 证书: ${CYAN}${CERT_MODE}${NC}"
+    local r_code="${NODE_REGION:-${NODE_PREFIX:-NODE}}"
+    local r_sfx="${NODE_SUFFIX:-Yx}"
+    local tag_sfx="${r_sfx:+-${r_sfx}}"
+    log_title "当前生效协议与端口（Yx-Lite 纯 TCP 优化线路版）"
+    echo -e "地区命名: ${CYAN}${r_code}${NC} (${r_code}01${tag_sfx} / ${r_code}02${tag_sfx}) | 入口地址: ${CYAN}${SERVER_IP}${NC}${SERVER_IPV6:+ | IPv6: ${CYAN}${SERVER_IPV6}${NC} (v6副本=${ENABLE_V6_NODES})} | 证书: ${CYAN}${CERT_MODE}${NC}"
     [[ -n "$EGRESS_BIND_IP" ]] && echo -e "干净出口: ${GREEN}${EGRESS_BIND_IP}${NC}"
-    [[ "$ENABLE_VLESS" == "1" ]]  && echo -e "  - VLESS-Reality-Vision : TCP ${GREEN}${PORT_VLESS}${NC} (SNI: ${REALITY_SNI}, TFO: on)"
-    [[ "$ENABLE_ANYTLS" == "1" ]] && echo -e "  - AnyTLS               : TCP ${GREEN}${PORT_ANYTLS}${NC} (连接池保活: 1, TFO: on)"
+    local n_idx=0
+    if [[ "$ENABLE_VLESS" == "1" ]]; then
+        n_idx=$((n_idx + 1))
+        echo -e "  - ${r_code}$(printf '%02d' "$n_idx")${tag_sfx} [VLESS-Reality-Vision] : TCP ${GREEN}${PORT_VLESS}${NC} (SNI: ${REALITY_SNI}, TFO: on)"
+    fi
+    if [[ "$ENABLE_ANYTLS" == "1" ]]; then
+        n_idx=$((n_idx + 1))
+        echo -e "  - ${r_code}$(printf '%02d' "$n_idx")${tag_sfx} [AnyTLS]               : TCP ${GREEN}${PORT_ANYTLS}${NC} (连接池保活: 1, TFO: on)"
+    fi
     log_title "单节点分享链接"
     while IFS= read -r line; do [[ -n "$line" ]] && echo -e "${YELLOW}${line}${NC}\n"; done < "$NODES_FILE"
     log_title "本地离线配置文件路径"
     echo -e "  明文: ${CYAN}${NODES_FILE}${NC} | Base64: ${CYAN}${SUB_FILE}${NC}"
     echo -e "  Clash: ${CYAN}${CLASH_FILE}${NC} | Loon: ${CYAN}${LOON_FILE}${NC} | Sing-box: ${CYAN}${CLIENT_SB_FILE}${NC}"
     [[ "$SUB_ENABLE" == "1" ]] && show_sub_urls
+}
+
+refresh_sub_and_config() {
+    require_root
+    [[ ! -f "$SETTINGS_FILE" ]] && { log_err "尚未安装（未找到 ${SETTINGS_FILE}），请先执行一键安装"; return 1; }
+    load_settings
+    log_title "刷新配置与本地订阅"
+
+    if [[ -z "${NODE_REGION:-}" ]]; then
+        local auto_r
+        auto_r="$(detect_server_region "${SERVER_IP:-}")"
+        NODE_REGION="${auto_r:-NODE}"
+        log_info "已自动识别节点地区代码: ${NODE_REGION}"
+    fi
+    [[ -z "${NODE_SUFFIX:-}" ]] && NODE_SUFFIX="Yx"
+    NODE_PREFIX="$NODE_REGION"
+
+    ensure_reality_keypair
+    generate_all_configs || { log_err "生成配置失败"; return 1; }
+    setup_sb_service
+    write_and_apply_net_rules
+    if [[ -x "$SB_BIN" ]]; then
+        check_and_reload_sb || return 1
+    fi
+    if [[ "$SUB_ENABLE" == "1" ]]; then
+        enable_sub_service --quiet
+        log_info "本地订阅服务已同步重载，客户端直接刷新订阅即可获取最新改动。"
+    else
+        log_warn "离线配置与订阅文件已刷新（本地 HTTP 订阅未开启，可在菜单 6 开启）。"
+    fi
+    show_nodes
 }
 
 install_shortcut() {
@@ -1439,21 +1541,29 @@ quick_install() {
     install_dependencies || return 1
     detect_os
     detect_arch || return 1
-    log_title "MySB-Lite v${VERSION} 一键安装（VLESS-Reality + AnyTLS 纯 TCP 优化）"
+    log_title "Yx-Lite v${VERSION} 一键安装（VLESS-Reality + AnyTLS 纯 TCP 优化）"
 
     detect_public_ip
     local default_ip="${IPV4:-$IPV6}"
-    read -rp "1/3 节点名称前缀 [默认 OptLine]: " in_prefix
+    local detected_region
+    detected_region="$(detect_server_region "$default_ip")"
+    [[ -z "$detected_region" ]] && detected_region="NODE"
+    log_info "自动识别到节点地区: ${detected_region}（默认命名: ${detected_region}01-Yx / ${detected_region}02-Yx）"
+
+    read -rp "1/3 节点地区代码 [默认 ${detected_region}]: " in_region
     read -rp "2/3 对外连接 IP/域名 [默认 ${default_ip}]: " in_ip
     read -rp "3/3 证书模式: 1=免域名自签(默认) 2=ACME HTTP-01 3=Cloudflare DNS-01 4=DuckDNS DNS-01 [1-4]: " in_cert
 
     local backup_settings=""
     [[ -f "$SETTINGS_FILE" ]] && { backup_settings="${SETTINGS_FILE}.bak.$(date +%s)"; cp -a "$SETTINGS_FILE" "$backup_settings"; }
 
-    unset PORT_VLESS PORT_ANYTLS SUB_PORT UUID ANYTLS_PASS REALITY_PRIV REALITY_PUB REALITY_SID SUB_TOKEN
+    unset PORT_VLESS PORT_ANYTLS SUB_PORT UUID ANYTLS_PASS REALITY_PRIV REALITY_PUB REALITY_SID SUB_TOKEN NODE_REGION NODE_SUFFIX NODE_PREFIX
     init_default_settings
 
-    NODE_PREFIX="${in_prefix:-OptLine}"
+    NODE_REGION="${in_region:-$detected_region}"
+    NODE_REGION="${NODE_REGION^^}"
+    NODE_SUFFIX="Yx"
+    NODE_PREFIX="$NODE_REGION"
     SERVER_IP="${in_ip:-$default_ip}"
     SERVER_IPV6="$IPV6"
     [[ -n "$IPV4" && -n "$IPV6" ]] && ENABLE_V6_NODES="1" || ENABLE_V6_NODES="0"
@@ -1485,7 +1595,7 @@ quick_install() {
     check_and_reload_sb || return 1
     install_shortcut
     [[ -n "$backup_settings" ]] && rm -f "$backup_settings"
-    log_info "二合一优化线路版部署完成！"
+    log_info "Yx-Lite 二合一优化线路版部署完成！"
     show_nodes
 }
 
@@ -1496,20 +1606,28 @@ quick_install() {
 menu_modify_config() {
     load_settings
     log_title "修改双协议与参数"
-    echo "1. 修改端口 (VLESS=${PORT_VLESS} / AnyTLS=${PORT_ANYTLS})"
+    echo "1. 修改端口 (VLESS=${PORT_VLESS} / AnyTLS=${PORT_ANYTLS} / 订阅=${SUB_PORT})"
     echo "2. 重新生成全部 UUID / AnyTLS 密码 / Reality 密钥"
     echo "3. 修改 Reality 伪装域名 (当前: ${REALITY_SNI})"
     echo "4. 单独开关协议 (VLESS=${ENABLE_VLESS} / AnyTLS=${ENABLE_ANYTLS})"
-    echo "5. 修改前缀 / 对外 IP / 刷新公网 IP"
+    echo "5. 修改地区命名 / 后缀 / 对外 IP（支持 auto 自动识别）"
     echo "6. 开关双栈 -v6 副本 / 中转副本 / 干净出口绑定"
     echo "0. 返回主菜单"
     read -rp "请选择: " ch
     case "$ch" in
         1)
+            local old_sub_port="$SUB_PORT"
             read -rp "VLESS TCP [${PORT_VLESS}]: " v; [[ -n "$v" ]] && { is_valid_port "$v" && PORT_VLESS="$v" || { log_err "端口无效"; return 1; }; }
             read -rp "AnyTLS TCP [${PORT_ANYTLS}]: " v; [[ -n "$v" ]] && { is_valid_port "$v" && PORT_ANYTLS="$v" || { log_err "端口无效"; return 1; }; }
+            read -rp "订阅服务 TCP [${SUB_PORT}]: " v; [[ -n "$v" ]] && { is_valid_port "$v" && SUB_PORT="$v" || { log_err "端口无效"; return 1; }; }
             [[ "$PORT_VLESS" == "$PORT_ANYTLS" && "$ENABLE_VLESS" == "1" && "$ENABLE_ANYTLS" == "1" ]] && { log_err "两协议端口不能相同"; return 1; }
+            if [[ "$SUB_PORT" == "$PORT_VLESS" && "$ENABLE_VLESS" == "1" ]] || [[ "$SUB_PORT" == "$PORT_ANYTLS" && "$ENABLE_ANYTLS" == "1" ]]; then
+                log_err "订阅端口不能与节点端口相同"; return 1
+            fi
             generate_all_configs && write_and_apply_net_rules && check_and_reload_sb
+            if [[ "$SUB_ENABLE" == "1" && "$SUB_PORT" != "$old_sub_port" ]]; then
+                enable_sub_service
+            fi
             ;;
         2)
             UUID="$(gen_uuid)"; ANYTLS_PASS="$(random_str 24)"; REALITY_PRIV=""; REALITY_PUB=""; REALITY_SID="$(random_hex 4)"
@@ -1525,12 +1643,25 @@ menu_modify_config() {
             generate_all_configs && write_and_apply_net_rules && check_and_reload_sb
             ;;
         5)
-            read -rp "节点前缀 [${NODE_PREFIX}]: " v; [[ -n "$v" ]] && NODE_PREFIX="$v"
+            local cur_r="${NODE_REGION:-${NODE_PREFIX:-NODE}}"
+            read -rp "地区代码（输入 auto 自动识别，回车不变） [${cur_r}]: " v
+            if [[ "$v" == "auto" ]]; then
+                local det_r; det_r="$(detect_server_region "${SERVER_IP:-}")"
+                NODE_REGION="${det_r:-$cur_r}"
+                log_info "自动识别地区代码: ${NODE_REGION}"
+            elif [[ -n "$v" ]]; then
+                NODE_REGION="${v^^}"
+            fi
+            NODE_PREFIX="${NODE_REGION:-$cur_r}"
+            read -rp "节点后缀（回车不变） [${NODE_SUFFIX:-Yx}]: " s
+            [[ -n "$s" ]] && NODE_SUFFIX="$s"
             read -rp "输入 auto 重测公网 IP 或手动输入 [${SERVER_IP}]: " v
             if [[ "$v" == "auto" ]]; then
                 detect_public_ip; [[ -n "$IPV4" ]] && SERVER_IP="$IPV4" || [[ -n "$IPV6" ]] && SERVER_IP="$IPV6"; SERVER_IPV6="$IPV6"
             elif [[ -n "$v" ]]; then SERVER_IP="$v"; fi
             generate_all_configs
+            log_info "节点命名与配置已更新（客户端刷新订阅即可生效）"
+            show_nodes
             ;;
         6)
             read -rp "启用双栈 -v6 副本 (1/0) [${ENABLE_V6_NODES}]: " v; [[ "$v" =~ ^[01]$ ]] && ENABLE_V6_NODES="$v"
@@ -1616,23 +1747,36 @@ menu_routing() {
 
 menu_sub() {
     load_settings
-    log_title "本地通用订阅服务"
+    log_title "本地通用订阅服务（当前端口: ${SUB_PORT}）"
     echo "1. 开启 / 重启订阅服务"
     echo "2. 查看订阅地址"
-    echo "3. 轮换 Token 与端口"
-    echo "4. 关闭订阅服务"
+    echo "3. 修改订阅端口（保留原 Token，当前: ${SUB_PORT}）"
+    echo "4. 轮换订阅 Token 与端口（链接会变化）"
+    echo "5. 刷新配置与订阅（同步最新改动）"
+    echo "6. 关闭订阅服务"
     echo "0. 返回主菜单"
     read -rp "请选择: " ch
     case "$ch" in
         1) enable_sub_service ;;
         2) show_sub_urls ;;
         3)
+            read -rp "新订阅端口 [当前 ${SUB_PORT}]: " np
+            [[ -z "$np" ]] && return 0
+            is_valid_port "$np" || { log_err "端口无效"; return 1; }
+            if [[ "$np" == "$PORT_VLESS" && "$ENABLE_VLESS" == "1" ]] || [[ "$np" == "$PORT_ANYTLS" && "$ENABLE_ANYTLS" == "1" ]]; then
+                log_err "订阅端口不能与节点端口相同"; return 1
+            fi
+            SUB_PORT="$np"; save_settings
+            [[ "$SUB_ENABLE" == "1" ]] && enable_sub_service || log_info "订阅端口已改为 ${SUB_PORT}（当前未开启订阅服务）"
+            ;;
+        4)
             read -rp "新端口 [回车随机]: " np
-            [[ -n "$np" ]] && { is_valid_port "$np" && SUB_PORT="$np" || { log_err "端口无效"; return 1; }; } || SUB_PORT="$(random_port)"
+            [[ -n "$np" ]] && { is_valid_port "$np" && SUB_PORT="$np" || { log_err "端口无效"; return 1; }; } || SUB_PORT="$(random_port "${PORT_VLESS},${PORT_ANYTLS}")"
             SUB_TOKEN="$(random_str 24)"; save_settings
             [[ "$SUB_ENABLE" == "1" ]] && enable_sub_service || log_info "已更新"
             ;;
-        4) disable_sub_service ;;
+        5) refresh_sub_and_config ;;
+        6) disable_sub_service ;;
         0) return 0 ;;
         *) log_warn "无效选项" ;;
     esac
@@ -1664,7 +1808,7 @@ menu_service_and_update() {
 
 uninstall_all() {
     require_root
-    read -rp "确认彻底卸载 MySB-Lite 及全部配置与防火墙规则？[y/N]: " ans
+    read -rp "确认彻底卸载 Yx-Lite 及全部配置与防火墙规则？[y/N]: " ans
     [[ "${ans,,}" != "y" ]] && return 0
     [[ -x "$NET_APPLY_SH" ]] && bash "$NET_APPLY_SH" "$SETTINGS_FILE" remove || true
     detect_os
@@ -1677,7 +1821,7 @@ uninstall_all() {
     rm -rf "$WORK_DIR"
     rm -f "$SELF_BIN" /etc/sysctl.d/99-mysb-lite-tcp.conf /etc/systemd/network/10-netplan-*.network.d/mysb-lite-mtu1500.conf 2>/dev/null || true
     [[ ! -d /etc/my-sb ]] && rm -f "$SB_BIN"
-    log_info "MySB-Lite 卸载完成。"
+    log_info "Yx-Lite 卸载完成。"
 }
 
 run_self_test() {
@@ -1687,6 +1831,7 @@ run_self_test() {
     CLASH_FILE="${td}/clash.yaml"; LOON_FILE="${td}/loon.conf"; CLIENT_SB_FILE="${td}/client-singbox.json"
     SUB_SERVER_PY="${td}/sub_server.py"
     init_default_settings
+    NODE_REGION="HK"; NODE_SUFFIX="Yx"; NODE_PREFIX="HK"
     SERVER_IP="203.0.113.11"; SERVER_IPV6="2001:db8::11"; ENABLE_V6_NODES="1"
     REALITY_PRIV="priv_test"; REALITY_PUB="pub_test"; EGRESS_BIND_IP="10.0.0.88"
     generate_all_configs; write_sub_server_py
@@ -1697,9 +1842,18 @@ srv = json.load(open(os.path.join(td, "config.json"), encoding="utf-8"))
 assert len(srv["inbounds"]) == 2 and srv["outbounds"][0]["inet4_bind_address"] == "10.0.0.88"
 cli = json.load(open(os.path.join(td, "client-singbox.json"), encoding="utf-8"))
 assert {i["type"] for i in cli["inbounds"]} == {"tun", "mixed"}
+expected_names = ["HK01-Yx", "HK02-Yx", "HK01-Yx-v6", "HK02-Yx-v6"]
 lines = [l.strip() for l in open(os.path.join(td, "nodes.txt"), encoding="utf-8") if l.strip()]
-assert len(lines) == 4  # v4+v6 * (vless+anytls)
-print("LITE_SELF_TEST_OK: 2 inbounds, 4 dual-stack nodes, clean egress, Sing-box TUN+CN verified.")
+assert len(lines) == 4
+for line, name in zip(lines, expected_names):
+    assert line.endswith(f"#{name}"), f"unexpected node name in {line}"
+loon = open(os.path.join(td, "loon.conf"), encoding="utf-8").read()
+for name in expected_names:
+    assert f"{name} = " in loon, f"missing {name} in loon.conf"
+clash = open(os.path.join(td, "clash.yaml"), encoding="utf-8").read()
+for name in expected_names:
+    assert f'name: "{name}"' in clash, f"missing {name} in clash.yaml"
+print("YX_LITE_SELF_TEST_OK: 2 inbounds, 4 dual-stack nodes (HK01-Yx..HK02-Yx-v6), clean egress, Sing-box TUN+CN verified.")
 PY
 }
 
@@ -1710,21 +1864,22 @@ main_menu() {
         local sb_ver="未安装"
         [[ -x "$SB_BIN" ]] && sb_ver="$("$SB_BIN" version 2>/dev/null | awk 'NR==1{print $3}')"
         echo -e "\n${CYAN}${BOLD}=========================================================${NC}"
-        echo -e "${CYAN}${BOLD}  MySB-Lite 二合一优化线路版 v${VERSION}${NC}"
+        echo -e "${CYAN}${BOLD}  Yx-Lite 二合一优化线路版 v${VERSION}${NC}"
         echo -e "${CYAN}${BOLD}=========================================================${NC}"
         echo -e "内核: ${YELLOW}${sb_ver}${NC} | Sing-box: $(service_status_text "$SERVICE_SB") | 订阅: $(service_status_text "$SERVICE_SUB")"
         echo "---------------------------------------------------------"
         echo " 1. 一键安装 / 重装二合一（VLESS-Reality + AnyTLS）"
         echo " 2. 查看节点链接与离线配置路径"
-        echo " 3. 修改配置（端口 / 凭据 / SNI / 双栈 / 干净出口）"
+        echo " 3. 修改配置（端口 / 凭据 / SNI / 地区命名 / 双栈 / 干净出口）"
         echo " 4. AnyTLS 证书管理（自签 ↔ HTTP-01 / CF & DuckDNS DNS-01）"
         echo " 5. 优化线路调优与分流（BBR+TFO / MTU / WARP 自动注册）"
         echo " 6. 本地通用订阅服务（真双栈非阻塞 HTTPS）"
-        echo " 7. 服务管理、内核版本切换与脚本更新"
-        echo " 8. 彻底卸载清理"
+        echo " 7. 刷新配置与订阅（同步最新改动并重载服务）"
+        echo " 8. 服务管理、内核版本切换与脚本更新"
+        echo " 9. 彻底卸载清理"
         echo " 0. 退出"
         echo "---------------------------------------------------------"
-        read -rp "请输入选项 [0-8]: " choice
+        read -rp "请输入选项 [0-9]: " choice
         case "$choice" in
             1) quick_install || true ;;
             2) show_nodes || true ;;
@@ -1732,8 +1887,9 @@ main_menu() {
             4) menu_cert || true ;;
             5) menu_routing || true ;;
             6) menu_sub || true ;;
-            7) menu_service_and_update || true ;;
-            8) uninstall_all; exit 0 ;;
+            7) refresh_sub_and_config || true ;;
+            8) menu_service_and_update || true ;;
+            9) uninstall_all; exit 0 ;;
             0) exit 0 ;;
             *) log_warn "无效选项" ;;
         esac
@@ -1744,5 +1900,6 @@ case "${1:-}" in
     --self-test) run_self_test ;;
     --install)   quick_install ;;
     --nodes)     require_root; show_nodes ;;
+    --refresh)   refresh_sub_and_config ;;
     *)           main_menu ;;
 esac

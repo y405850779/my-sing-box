@@ -7,7 +7,7 @@
 | 脚本 | 适用场景 | 包含协议 | 特点 |
 | --- | --- | --- | --- |
 | **`mysb.sh`（全能进阶版）** | 普通线路 / 国际线路 / 丢包线路 / 需 Argo 兜底 | VLESS-Reality-Vision + VMess-WS(Argo 443/80 + CDN) + Hysteria2(Brutal) + **Hysteria2-obfs(Salamander)** + TUIC v5 + AnyTLS | 一键自动开启 BBR+fq+64MB 缓冲、MTU 1500 修正、UDP 多端口跳跃、双栈 `-v6` 副本、Argo 临时隧道重启自愈；可选中转副本（`-kr`）、干净出口绑定与 WARP 自动注册 |
-| **`mysb-lite.sh`（二合一优化线路版）** | **CN2 GIA / 9929 / CMIN2 等精品优化线路** | **VLESS-Reality-Vision + AnyTLS** | 纯 TCP 极简低开销，VLESS 优先抢占 443，内置 BBR + fq + TFO + 缓冲区与 MTU 调优，AnyTLS 连接池保活，Clash 自带故障转移组 |
+| **`mysb-lite.sh`（Yx-Lite 二合一优化线路版 v2.1.0）** | **CN2 GIA / 9929 / CMIN2 等精品优化线路** | **VLESS-Reality-Vision + AnyTLS** | 纯 TCP 极简低开销，VLESS 优先抢占 443，内置 BBR + fq + TFO + 缓冲区与 MTU 调优，自动识别地区工整命名（如 `HK01-Yx` / `HK02-Yx`），支持主菜单一键刷新配置与订阅，AnyTLS 连接池保活，Clash 自带故障转移组 |
 
 > 两个版本安装完成后，快捷命令统一为 **`yx`**（离线运行本地副本，随时输入 `yx` 打开管理菜单，不静默联网）。
 
